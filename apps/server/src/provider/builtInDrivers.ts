@@ -28,7 +28,7 @@ export type BuiltInDriversEnv =
   | PiDriverEnv
   | MuseDriverEnv;
 
-export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv>> = [
+const drivers = [
   CodexDriver,
   ClaudeDriver,
   CursorDriver,
@@ -39,26 +39,29 @@ export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv
   PiDriver,
   MuseDriver,
   AcpRegistryDriver,
-];
+] as const;
 
-export type BuiltInUsageReadersEnv =
-  | ProviderUsageReaderEnv<typeof ClaudeDriver>
-  | ProviderUsageReaderEnv<typeof CodexDriver>
-  | ProviderUsageReaderEnv<typeof OpenCodeDriver>
-  | ProviderUsageReaderEnv<typeof AntigravityDriver>
-  | ProviderUsageReaderEnv<typeof CursorDriver>
-  | ProviderUsageReaderEnv<typeof PiDriver>
-  | ProviderUsageReaderEnv<typeof MuseDriver>;
-
-/** Order matters: aggregation keeps the first duplicate record. */
-export const BUILT_IN_USAGE_DRIVERS: ReadonlyArray<
+export type BuiltInUsageReadersEnv = ProviderUsageReaderEnv<(typeof drivers)[number]>;
+export const BUILT_IN_DRIVERS: ReadonlyArray<
   AnyProviderDriver<BuiltInDriversEnv, BuiltInUsageReadersEnv>
-> = [
-  ClaudeDriver,
-  CodexDriver,
-  PiDriver,
-  OpenCodeDriver,
-  MuseDriver,
-  AntigravityDriver,
-  CursorDriver,
-];
+> = drivers;
+
+// Preserve first-record precedence for overlapping native histories.
+const precedence = new Map<string, number>(
+  [
+    ClaudeDriver,
+    CodexDriver,
+    PiDriver,
+    OpenCodeDriver,
+    MuseDriver,
+    AntigravityDriver,
+    CursorDriver,
+  ].map((driver, index) => [driver.driverKind, index]),
+);
+export const BUILT_IN_USAGE_DRIVERS = BUILT_IN_DRIVERS.filter(
+  (driver) => driver.usage !== undefined,
+).toSorted(
+  (a, b) =>
+    (precedence.get(a.driverKind) ?? precedence.size) -
+    (precedence.get(b.driverKind) ?? precedence.size),
+);

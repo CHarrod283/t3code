@@ -107,12 +107,14 @@ const withLivePresentation = (
   instance: ProviderInstance,
   created: ProviderInstanceConfig,
   defaultSnapshotDisplayName: string | undefined,
+  readsUsageHistory: boolean,
 ) => {
   let current = created;
   const restamp = <S extends ServerProvider>(snapshot: S): S => {
     const next: { -readonly [K in keyof S]: S[K] } = {
       ...snapshot,
       investigatesCheckout: instance.investigatesCheckout === true,
+      readsUsageHistory,
     };
     for (const key of ["displayName", "accentColor"] as const) {
       const value = current[key];
@@ -482,6 +484,7 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
     },
     entry,
     driver.metadata.snapshotOmitsDisplayName ? undefined : driver.metadata.displayName,
+    driver.usage !== undefined,
   );
   const setLiveEntry = (next: ProviderInstanceConfig) => {
     setPresentation(next);

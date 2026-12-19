@@ -11,7 +11,7 @@ import { type M, mSource, msg, plural, part } from "gt-react-native";
 
 import type { MessageResolver } from "../i18n/messages";
 
-import { providerColors } from "../features/usage/providerColors";
+import { usageProviderColor } from "@t3tools/shared/usageMerge";
 import type { WidgetTheme } from "./widgetTheme";
 
 /**
@@ -233,7 +233,7 @@ function subscriptionUsageProps(
         const pool = pools.find((candidate) => candidate.driver === driver);
         const name = driver === "codex" ? "Codex" : "Claude";
         const kind = driver === "codex" ? "codex" : "claude";
-        const colors = { light: providerColors("light")[kind], dark: providerColors("dark")[kind] };
+        const colors = { light: usageProviderColor(kind), dark: usageProviderColor(kind, true) };
         if (!pool)
           return {
             name,

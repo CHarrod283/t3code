@@ -31,7 +31,7 @@ export function UsageDailyChart(props: UsageDailyChartProps) {
         segments: bucket.values.map((entry) => ({
           provider: entry.provider,
           value: entry.value,
-          color: colors[entry.provider],
+          color: colors(entry.provider),
         })),
       })),
     );

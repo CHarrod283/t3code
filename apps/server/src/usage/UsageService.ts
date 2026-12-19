@@ -15,6 +15,7 @@ import {
   UsageSummary,
   type UsageSummaryInput,
   UsageReadError,
+  TurnTokenUsage,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
@@ -32,6 +33,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import { ATOMIC_WRITE_TEMP_PREFIX, writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
@@ -126,6 +128,11 @@ const transcriptFormats = new Map(
   transcriptReaders.map(({ reader }) => [reader.provider, reader.format] as const),
 );
 transcriptFormats.set("grok", grokUsageFormat);
+
+const decodeTurnUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(TurnTokenUsage));
+const isProviderInstanceId = Schema.is(ProviderInstanceId);
+const historyDrivers = BUILT_IN_USAGE_DRIVERS.map((driver) => String(driver.driverKind));
+historyDrivers.push("grok");
 
 interface TranscriptSource {
   readonly provider: UsageProviderKind;
@@ -335,6 +342,7 @@ export class UsageService extends Context.Service<
 >()("t3/usage/UsageService") {}
 
 export const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
   const serviceScope = yield* Effect.scope;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -2355,6 +2363,100 @@ export const make = Effect.gen(function* () {
       byContext.set(rollupContextKey, rollup);
       return rollup;
     };
+
+    // A driver's own history already includes its T3 turns. Only read the final
+    // per-turn counters for other drivers, never the cumulative context snapshot.
+    const turns = yield* sql<{
+      provider: string;
+      session: string;
+      completed: string;
+      model: string | null;
+      usage: string;
+    }>`
+      SELECT thread.provider_instance_id AS provider, turn.provider_thread_id AS session,
+        turn.completed_at AS completed, json_extract(turn.payload_json, '$.turnTokenUsage') AS usage,
+        coalesce(json_extract(turn.payload_json, '$.model'),
+                 json_extract(run.payload_json, '$.modelSelection.model')) AS model
+      FROM orchestration_v2_projection_provider_turns AS turn
+      JOIN orchestration_v2_projection_provider_threads AS thread
+        ON thread.provider_thread_id = turn.provider_thread_id
+      LEFT JOIN orchestration_v2_projection_run_attempts AS attempt
+        ON attempt.attempt_id = turn.run_attempt_id
+      LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = attempt.run_id
+      WHERE turn.completed_at >= ${DateTime.formatIso(DateTime.makeUnsafe(retainedSinceMs))}
+        AND turn.completed_at < ${DateTime.formatIso(DateTime.makeUnsafe(windowEndMs))}
+        AND thread.driver NOT IN ${sql.in(historyDrivers)}
+        AND json_extract(turn.payload_json, '$.turnTokenUsage.usageStatus') IN ('complete', 'partial')
+    `.pipe(
+      Effect.mapError(
+        (cause) =>
+          new UsageReadError({
+            reason: "scanFailed",
+            detail: "Could not read recorded turn usage.",
+            cause,
+          }),
+      ),
+    );
+    const sessionsByInstance = new Map<string, Set<string>>();
+    for (const turn of turns) {
+      if (!isProviderInstanceId(turn.provider)) continue;
+      const instance = settings.providerInstances[turn.provider];
+      if (instance && (!usageInstanceEnabled(instance) || instance.usageAccess === "denied"))
+        continue;
+      const usage = yield* decodeTurnUsage(turn.usage).pipe(
+        Effect.mapError(
+          (cause) =>
+            new UsageReadError({
+              reason: "scanFailed",
+              detail: "Invalid recorded turn usage.",
+              cause,
+            }),
+        ),
+      );
+      if (usage.localCommand || usage.usageStatus === "unavailable") continue;
+      const inputTokens = usage.inputTokens ?? 0;
+      const outputTokens = usage.outputTokens ?? 0;
+      if (!inputTokens && !outputTokens) continue;
+      const cachedInputTokens = Math.min(usage.cachedInputTokens ?? 0, inputTokens);
+      const cacheCreationTokens = Math.min(
+        usage.cacheCreationTokens ?? 0,
+        inputTokens - cachedInputTokens,
+      );
+      const counted = aggregator.add(
+        {
+          provider: turn.provider,
+          timestampMs: Date.parse(turn.completed),
+          model: usage.models?.length === 1 ? usage.models[0]! : (turn.model ?? "unknown"),
+          sessionId: turn.session,
+          totals: {
+            uncachedInputTokens: inputTokens - cachedInputTokens - cacheCreationTokens,
+            cachedInputTokens,
+            cacheCreationTokens,
+            outputTokens,
+            reasoningTokens: Math.min(usage.reasoningTokens ?? 0, outputTokens),
+          },
+          reportedCostUsd: null,
+          speed: "standard",
+          dedupeKey: null,
+        },
+        "t3:turns",
+      );
+      if (!counted) continue;
+      const sessions = sessionsByInstance.get(turn.provider) ?? new Set<string>();
+      sessions.add(turn.session);
+      sessionsByInstance.set(turn.provider, sessions);
+    }
+    for (const [provider, sessions] of sessionsByInstance) {
+      sources.push({
+        fingerprint: { hostId, provider, resolvedHomePath: "t3:turns", volumeId: "" },
+        status: "ok",
+        scannedFiles: 0,
+        skippedFiles: 0,
+        malformedRecords: 0,
+        distinctSessions: sessions.size,
+        message: null,
+      });
+    }
 
     for (const [
       index,

@@ -20,7 +20,7 @@ export function UsageDailyChart({ days, daily, metric, height }: UsageDailyChart
     day.values.map((entry) => ({
       x: day.day,
       y: entry.value,
-      color: colors[entry.provider],
+      color: colors(entry.provider),
     })),
   );
 

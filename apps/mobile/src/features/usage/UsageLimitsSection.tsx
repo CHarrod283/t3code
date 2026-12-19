@@ -42,7 +42,8 @@ import {
   limitsRefreshFailuresAtom,
   refreshEnvironmentLimits,
 } from "./usageLimitsRefresh";
-import { usageProviderKind, useProviderColors } from "./usageProviders";
+import { usageProviderKind } from "@t3tools/shared/usageMerge";
+import { useProviderColors } from "./usageProviders";
 
 const PACE_LABEL = {
   ahead: msg("ahead of pace"),
@@ -55,7 +56,7 @@ type Driver = ServerProvider["driver"];
 function useBarColor(driver: Driver): string | null {
   const colors = useProviderColors();
   const kind = usageProviderKind(driver);
-  return kind ? colors[kind] : null;
+  return colors(kind);
 }
 
 function WindowRow(props: {

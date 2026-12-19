@@ -13,6 +13,8 @@ import {
   isCompatibleUsageContractVersion,
   isModelCostUnknown,
   splitOutputTokens,
+  usageProviderLabel as providerLabel,
+  usageProviderOptions,
   type DailyTotals,
   type MergedUsage,
 } from "@t3tools/shared/usageMerge";
@@ -62,12 +64,7 @@ import { toggleUsageEnvironment } from "./usageEnvironmentSelection";
 import { useRefreshLimits } from "./UsageLimitsSection";
 import { UsageLimitsSection } from "./UsageLimitsPooled";
 import type { UsageChartMetric } from "./usageChartData";
-import {
-  PROVIDER_LABEL,
-  PROVIDER_ORDER,
-  useProviderColors,
-  useUsageMixColors,
-} from "./usageProviders";
+import { useProviderColors, useUsageMixColors } from "./usageProviders";
 
 type UsageView = UsageChartMetric | "limits";
 const VIEW_OPTIONS = [
@@ -104,7 +101,6 @@ const WIDE_CHART_HEIGHT = 260;
 // Below this the page keeps the phone's single column.
 const WIDE_WIDTH = 600;
 const MAX_CONTENT_WIDTH = 1080;
-const providerLabel = (provider: UsageProviderKind) => PROVIDER_LABEL[provider];
 
 export function UsageRouteScreen(props: {
   readonly workspace?: boolean;
@@ -168,6 +164,7 @@ function UsageScreen(props: {
     hiddenProviders,
     !headerOnly,
   );
+  const providers = usageProviderOptions(selectedEnvironments, hiddenProviders);
   const isFocused = useIsFocused();
   const limits = useRefreshLimits(
     selectedEnvironmentIds,
@@ -254,11 +251,12 @@ function UsageScreen(props: {
   const providerGroup = {
     id: "providers",
     title: gt`Providers`,
-    items: [null, ...PROVIDER_ORDER].map((provider) => ({
+    items: [null, ...providers].map((provider) => ({
       id: `provider:${provider ?? "all"}`,
-      title: provider === null ? gt`All providers` : PROVIDER_LABEL[provider],
+      title: provider === null ? gt`All providers` : providerLabel(provider),
       selected: provider === null ? hiddenProviders.size === 0 : !hiddenProviders.has(provider),
-      onPress: () => setHiddenProviders((hidden) => toggleUsageProvider(hidden, provider)),
+      onPress: () =>
+        setHiddenProviders((hidden) => toggleUsageProvider(hidden, provider, providers)),
     })),
   };
   const filterMenu = {
@@ -668,8 +666,8 @@ function UsageRows({
           cost && unpriced
             ? null
             : formatPercent(cost ? entry.costShare : entry.tokenShare, undefined, locale);
-        const name = model ? entry.model : PROVIDER_LABEL[provider];
-        const detail = model ? PROVIDER_LABEL[provider] : sessionLabel(entry.sessions, locale, m);
+        const name = model ? entry.model : providerLabel(provider);
+        const detail = model ? providerLabel(provider) : sessionLabel(entry.sessions, locale, m);
         const spokenTokens = tokenLabel(
           entry.totalTokens,
           formatCount(entry.totalTokens, locale),
@@ -702,7 +700,7 @@ function UsageRows({
                 {model ? null : (
                   <View
                     className="size-2 rounded-full"
-                    style={{ backgroundColor: colors[provider] }}
+                    style={{ backgroundColor: colors(provider) }}
                   />
                 )}
                 <Text className="shrink text-sm tabular-nums text-foreground-muted">

@@ -31,7 +31,7 @@ export function UsageDailyChart({ days, daily, metric, height }: UsageDailyChart
               key={entry.provider}
               style={{
                 height: max === 0 ? 0 : (entry.value / max) * height,
-                backgroundColor: colors[entry.provider],
+                backgroundColor: colors(entry.provider),
               }}
             />
           ))}

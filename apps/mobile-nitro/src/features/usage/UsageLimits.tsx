@@ -45,7 +45,7 @@ import {
   resetLabels,
 } from "./limitLabels.ts";
 import { useProviderColors } from "./usageColors.ts";
-import { usageProviderKind } from "./usageProviders.ts";
+import { usageProviderKind } from "@t3tools/shared/usageMerge";
 import {
   environmentIdsKey,
   limitsAutoRefreshSetAtom,
@@ -440,7 +440,7 @@ const LimitPoolCard = memo(function LimitPoolCard(props: {
           <PoolWindowRow
             key={`${window.kind}:${window.id}`}
             pool={window}
-            color={colors[usageProviderKind(pool.driver) ?? "codex"]}
+            color={colors(usageProviderKind(pool.driver))}
             now={now}
             environmentIds={environmentIds}
             heading={inlineHeading ? heading : null}

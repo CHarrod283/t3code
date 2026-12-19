@@ -19,6 +19,8 @@ import { collectExternalUsageLinks } from "@t3tools/shared/usageLimitsCopy";
 import {
   isModelCostUnknown,
   splitOutputTokens,
+  usageProviderLabel as providerLabel,
+  usageProviderOptions,
   type DailyTotals,
   type MergedUsage,
 } from "@t3tools/shared/usageMerge";
@@ -53,7 +55,6 @@ import { buildChartDays, type UsageChartMetric } from "./usageChartData.ts";
 import { UsageDailyChart } from "./UsageDailyChart.tsx";
 import { useProviderColors, useUsageMixColors } from "./usageColors.ts";
 import { toggleUsageEnvironment } from "./usageEnvironmentSelection.ts";
-import { PROVIDER_LABEL, PROVIDER_ORDER } from "./usageProviders.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 
 type UsageView = UsageChartMetric | "limits";
@@ -72,7 +73,6 @@ const WINDOW_OPTIONS = [
 ] as const;
 
 const CHART_HEIGHT = 156;
-const providerLabel = (provider: UsageProviderKind) => PROVIDER_LABEL[provider];
 
 type BlockItem = { readonly node: ReactNode; readonly signature?: string };
 type Blocks = { block: BlockItem };
@@ -227,17 +227,18 @@ export function UsageScreen() {
       return true;
     },
   };
+  const providers = usageProviderOptions(selectedEnvironments, hiddenProviders);
   const providerFilter = {
-    items: [null, ...PROVIDER_ORDER].map((provider) => ({
-      id: `provider:${provider ?? "all"}`,
-      title: provider === null ? m(msg("All providers")) : PROVIDER_LABEL[provider],
+    items: [null, ...providers].map((provider) => ({
+      id: provider === null ? "provider:all" : `provider:id:${provider}`,
+      title: provider === null ? m(msg("All providers")) : providerLabel(provider),
       group: m(msg("Providers")),
       on: provider === null ? hiddenProviders.size === 0 : !hiddenProviders.has(provider),
     })),
     select: (id: string) => {
-      const provider = PROVIDER_ORDER.find((entry) => `provider:${entry}` === id);
+      const provider = providers.find((entry) => `provider:id:${entry}` === id);
       if (id !== "provider:all" && !provider) return false;
-      setHiddenProviders((hidden) => toggleUsageProvider(hidden, provider ?? null));
+      setHiddenProviders((hidden) => toggleUsageProvider(hidden, provider ?? null, providers));
       return true;
     },
   };
@@ -593,7 +594,7 @@ function ChartCard(props: {
                   ? scrubbed.values
                       .map(
                         (entry) =>
-                          `${PROVIDER_LABEL[entry.provider]} ${
+                          `${providerLabel(entry.provider)} ${
                             props.metric === "cost"
                               ? formatUsd(entry.value, locale)
                               : formatTokens(entry.value, locale)
@@ -685,14 +686,14 @@ function UsageRows(props: {
             <ProviderIcon driver={provider === "claude" ? "claudeAgent" : provider} size={20} />
             <View layout={{ flex: 1, gap: 2 }}>
               <Text fontSize={15} color={theme.foreground} numberOfLines={2}>
-                {model ? entry.model : PROVIDER_LABEL[provider]}
+                {model ? entry.model : providerLabel(provider)}
               </Text>
               <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                {model ? null : <ColorKey color={colors[provider]} />}
+                {model ? null : <ColorKey color={colors(provider)} />}
                 <Text fontSize={12} color={theme.secondary} numberOfLines={2} layout={{ flex: 1 }}>
                   {[
                     share && (cost ? m(msg`${{ share }} of cost`) : m(msg`${{ share }} of tokens`)),
-                    model ? PROVIDER_LABEL[provider] : sessionLabel(entry.sessions, locale, m),
+                    model ? providerLabel(provider) : sessionLabel(entry.sessions, locale, m),
                   ]
                     .filter(Boolean)
                     .join(" · ")}

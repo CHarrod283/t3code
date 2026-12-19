@@ -1,4 +1,6 @@
 import {
+  PROVIDER_DISPLAY_NAMES,
+  ProviderDriverKind,
   USAGE_MERGE_COMPATIBLE_SINCE,
   type EnvironmentId,
   type UsageBucket,
@@ -8,6 +10,64 @@ import {
   type UsageSummary,
   type UsageTokenTotals,
 } from "@t3tools/contracts";
+
+const palette = new Map([
+  ["codex", "#3c3c43"],
+  ["claude", "#d97757"],
+  ["grok", "#52525b"],
+  ["cursor", "#8b8b8b"],
+  ["opencode", "#5b9bbd"],
+  ["antigravity", "#8c7bd1"],
+  ["pi", "#4d9f8a"],
+  ["muse", "#0866ff"],
+]);
+
+export function usageProviderKind(driver: string): UsageProviderKind {
+  return driver === "claudeAgent" ? "claude" : driver;
+}
+
+export function usageProviderLabel(provider: UsageProviderKind): string {
+  if (provider === "claude") return "Claude Code";
+  const driver = ProviderDriverKind.make(provider);
+  if (Object.hasOwn(PROVIDER_DISPLAY_NAMES, driver)) return PROVIDER_DISPLAY_NAMES[driver]!;
+  return provider
+    .replace(/^acpRegistry_/, "")
+    .replace(/[_-]/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+export function usageProviderColor(provider: UsageProviderKind, dark = false): string {
+  if (dark && provider === "codex") return "#e6e6e6";
+  if (dark && provider === "grok") return "#a1a1aa";
+  const known = palette.get(provider);
+  if (known) return known;
+  let hash = 0;
+  for (const char of provider) hash = (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0;
+  const colors = dark
+    ? ["#60a5fa", "#2dd4bf", "#fb7185", "#c084fc", "#fbbf24"]
+    : ["#2563eb", "#0d9488", "#e11d48", "#9333ea", "#b45309"];
+  return colors[hash % colors.length]!;
+}
+
+export function orderedUsageProviders(providers: Iterable<UsageProviderKind>) {
+  const ids = new Set(providers);
+  const preferred = [...palette.keys()].filter((id) => ids.delete(id));
+  return [...preferred, ...[...ids].sort()];
+}
+
+export function usageProviderOptions(
+  environments: readonly { readonly summary: UsageSummary | null }[],
+  hidden: ReadonlySet<UsageProviderKind>,
+) {
+  const ids = new Set(hidden);
+  for (const { summary } of environments) {
+    if (!summary) continue;
+    for (const source of summary.sources) ids.add(source.fingerprint.provider);
+    for (const bucket of summary.buckets) ids.add(bucket.provider);
+    for (const request of summary.accessRequests ?? []) ids.add(request.provider);
+  }
+  return orderedUsageProviders(ids);
+}
 
 export interface EnvironmentUsage {
   readonly environmentId: EnvironmentId;

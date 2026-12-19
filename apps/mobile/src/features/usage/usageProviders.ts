@@ -1,40 +1,9 @@
-import {
-  PROVIDER_DISPLAY_NAMES,
-  ProviderDriverKind,
-  type UsageProviderKind,
-} from "@t3tools/contracts";
+import { usageProviderColor } from "@t3tools/shared/usageMerge";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { providerColors } from "./providerColors";
 
-export const PROVIDER_ORDER: readonly UsageProviderKind[] = [
-  "codex",
-  "claude",
-  "grok",
-  "cursor",
-  "opencode",
-  "antigravity",
-  "pi",
-  "muse",
-];
-
-export function usageProviderKind(driver: string): UsageProviderKind | null {
-  if (driver === "claudeAgent") return "claude";
-  return PROVIDER_ORDER.find((kind) => kind === driver) ?? null;
-}
-
-export const PROVIDER_LABEL: Record<UsageProviderKind, string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  grok: PROVIDER_DISPLAY_NAMES[ProviderDriverKind.make("grok")] ?? "Grok",
-  cursor: PROVIDER_DISPLAY_NAMES[ProviderDriverKind.make("cursor")] ?? "Grok Build",
-  opencode: "OpenCode",
-  antigravity: "Antigravity",
-  pi: "Pi",
-  muse: "Muse Code",
-};
-
-export function useProviderColors(): Record<UsageProviderKind, string> {
-  return providerColors(useAppearancePreferences().themeAppearance);
+export function useProviderColors() {
+  const dark = useAppearancePreferences().themeAppearance === "dark";
+  return (provider: string) => usageProviderColor(provider, dark);
 }
 
 export function useUsageMixColors() {

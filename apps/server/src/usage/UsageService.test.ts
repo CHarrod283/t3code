@@ -296,6 +296,12 @@ const layerService = (input: {
     ),
   );
 
+// The SQL connection must outlive construction and stay open for readSummary.
+const makeService = Effect.fnUntraced(function* (layer: ReturnType<typeof layerService>) {
+  const context = yield* Layer.build(layer);
+  return yield* UsageService.make.pipe(Effect.provideContext(context));
+});
+
 function totalOutputTokens(summary: { buckets: readonly { totals: { outputTokens: number } }[] }) {
   return summary.buckets.reduce((sum, bucket) => sum + bucket.totals.outputTokens, 0);
 }
@@ -493,6 +499,71 @@ describe("Codex usage history", () => {
 });
 
 describe("UsageService", () => {
+  it.effect(
+    "counts recorded usage for new instances without duplicating native history or context snapshots",
+    () =>
+      Effect.gen(function* () {
+        const { home, settings } = yield* setup;
+        yield* TestClock.setTime(Date.parse("2026-08-01T12:00:00Z"));
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const completed = "2026-08-01T10:00:00.000Z";
+          for (const [id, driver] of [
+            ["new_agent", "other"],
+            ["native", "codex"],
+          ] as const) {
+            yield* sql`INSERT INTO orchestration_v2_projection_provider_threads
+            (provider_thread_id, provider, driver, provider_instance_id, status, updated_at, payload_json)
+            VALUES (${id}, ${driver}, ${driver}, ${id}, 'active', ${completed}, '{}')`;
+            const samples = [
+              {
+                usageStatus: "complete",
+                inputTokens: 100,
+                cachedInputTokens: 40,
+                cacheCreationTokens: 10,
+                outputTokens: 20,
+                reasoningTokens: 7,
+              },
+              { usageStatus: "partial", outputTokens: 3 },
+              { usageStatus: "unavailable" },
+              { usageStatus: "complete", localCommand: true, inputTokens: 999, outputTokens: 0 },
+            ];
+            for (const [i, sample] of samples.entries()) {
+              const payload = encodeUnknownJsonString({
+                model: "custom-model",
+                tokenUsage: { usedTokens: 999 },
+                turnTokenUsage: { usageScope: "main_agent", hasSubagents: false, ...sample },
+              });
+              yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
+              (provider_turn_id, thread_id, provider_thread_id, node_id, ordinal, status, completed_at, payload_json)
+              VALUES (${`${id}-${i}`}, 'thread', ${id}, 'node', ${i + 1}, 'completed', ${completed}, ${payload})`;
+            }
+          }
+          const summary = yield* (yield* UsageService.make).readSummary(WINDOW);
+          assert.deepEqual(
+            summary.buckets.map((b) => [b.provider, b.model, b.totals]),
+            [
+              [
+                "new_agent",
+                "custom-model",
+                {
+                  uncachedInputTokens: 50,
+                  cachedInputTokens: 40,
+                  cacheCreationTokens: 10,
+                  outputTokens: 23,
+                  reasoningTokens: 7,
+                },
+              ],
+            ],
+          );
+          assert.strictEqual(
+            summary.sources.find((s) => s.fingerprint.provider === "new_agent")?.distinctSessions,
+            1,
+          );
+        }).pipe(Effect.provide(layerService({ prefix: "recorded-turns", home, settings })));
+      }).pipe(Effect.scoped),
+  );
+
   it.effect(
     "isolates sample receipts when another Codex instance is unasked, denied or disabled",
     () =>
@@ -1562,14 +1633,12 @@ describe("UsageService", () => {
             db.close();
           }
         });
-        const service = yield* UsageService.make.pipe(
-          Effect.provide(
-            layerService({
-              prefix: "usage-service-opencode",
-              home,
-              settings: withDefaultInstances(settings, "opencode", "cursor"),
-            }),
-          ),
+        const service = yield* makeService(
+          layerService({
+            prefix: "usage-service-opencode",
+            home,
+            settings: withDefaultInstances(settings, "opencode", "cursor"),
+          }),
         );
         const summary = yield* service.readSummary(WINDOW);
         assert.strictEqual(summary.buckets[0]?.provider, "opencode");
@@ -1721,49 +1790,47 @@ describe("UsageService", () => {
           }) + "\n",
         );
       });
-      const service = yield* UsageService.make.pipe(
-        Effect.provide(
-          layerService({
-            prefix: "usage-service-accounts-test",
-            home,
-            settings: {
-              ...settings,
-              providerInstances: {
-                ...settings.providerInstances,
-                [ProviderInstanceId.make("claude-work")]: {
-                  driver: ProviderDriverKind.make("claudeAgent"),
-                  enabled: false,
-                  environment: [{ name: "CLAUDE_CONFIG_DIR", value: claudeHome, sensitive: false }],
-                },
-                [ProviderInstanceId.make("codex-work")]: {
-                  driver: ProviderDriverKind.make("codex"),
-                  config: { shadowHomePath: NodePath.join(home, "work-shadow") },
-                  environment: [{ name: "CODEX_HOME", value: codexHome, sensitive: false }],
-                },
-                [ProviderInstanceId.make("codex-alias")]: {
-                  driver: ProviderDriverKind.make("codex"),
-                  config: { homePath: alias },
-                },
-                [ProviderInstanceId.make("codex-shadow")]: {
-                  driver: ProviderDriverKind.make("codex"),
-                  config: { homePath: codexHome, shadowHomePath: NodePath.join(home, "shadow") },
-                  environment: [
-                    {
-                      name: "CODEX_HOME",
-                      value: NodePath.join(home, "ignored"),
-                      sensitive: false,
-                    },
-                  ],
-                },
-                [ProviderInstanceId.make("grok-work")]: {
-                  driver: ProviderDriverKind.make("grok"),
-                  config: { customModels: "not-a-list" },
-                  environment: [{ name: "GROK_HOME", value: grokHome, sensitive: false }],
-                },
+      const service = yield* makeService(
+        layerService({
+          prefix: "usage-service-accounts-test",
+          home,
+          settings: {
+            ...settings,
+            providerInstances: {
+              ...settings.providerInstances,
+              [ProviderInstanceId.make("claude-work")]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: false,
+                environment: [{ name: "CLAUDE_CONFIG_DIR", value: claudeHome, sensitive: false }],
+              },
+              [ProviderInstanceId.make("codex-work")]: {
+                driver: ProviderDriverKind.make("codex"),
+                config: { shadowHomePath: NodePath.join(home, "work-shadow") },
+                environment: [{ name: "CODEX_HOME", value: codexHome, sensitive: false }],
+              },
+              [ProviderInstanceId.make("codex-alias")]: {
+                driver: ProviderDriverKind.make("codex"),
+                config: { homePath: alias },
+              },
+              [ProviderInstanceId.make("codex-shadow")]: {
+                driver: ProviderDriverKind.make("codex"),
+                config: { homePath: codexHome, shadowHomePath: NodePath.join(home, "shadow") },
+                environment: [
+                  {
+                    name: "CODEX_HOME",
+                    value: NodePath.join(home, "ignored"),
+                    sensitive: false,
+                  },
+                ],
+              },
+              [ProviderInstanceId.make("grok-work")]: {
+                driver: ProviderDriverKind.make("grok"),
+                config: { customModels: "not-a-list" },
+                environment: [{ name: "GROK_HOME", value: grokHome, sensitive: false }],
               },
             },
-          }),
-        ),
+          },
+        }),
       );
       const summary = yield* service.readSummary(WINDOW);
       // claude-work is disabled, so its 7 tokens are neither read nor offered for access.
@@ -2738,7 +2805,7 @@ describe("UsageService", () => {
             );
           },
         });
-        const service = yield* UsageService.make.pipe(Effect.provide(serviceLayer));
+        const service = yield* makeService(serviceLayer);
 
         const summary = yield* service.readSummary(WINDOW);
         assert.strictEqual(summary.pricing.status, "fresh");
@@ -2753,7 +2820,7 @@ describe("UsageService", () => {
         );
         assert.strictEqual(requests[1]?.headers.accept, "application/vnd.github.raw+json");
 
-        const restarted = yield* UsageService.make.pipe(Effect.provide(serviceLayer));
+        const restarted = yield* makeService(serviceLayer);
         const cached = yield* restarted.readSummary(WINDOW);
         assert.strictEqual(cached.pricing.status, "cached");
         assert.deepStrictEqual(cached.buckets, summary.buckets);
@@ -2764,8 +2831,8 @@ describe("UsageService", () => {
   it.effect("does not orphan an in-flight scan when its first caller is interrupted", () =>
     Effect.gen(function* () {
       const { settings, home } = yield* setup;
-      const service = yield* UsageService.make.pipe(
-        Effect.provide(layerService({ prefix: "usage-service-interruption-test", home, settings })),
+      const service = yield* makeService(
+        layerService({ prefix: "usage-service-interruption-test", home, settings }),
       );
 
       let orphanedAt: number | undefined;
@@ -3082,8 +3149,8 @@ describe("UsageService", () => {
             claudeLine(2, 7).replace("2026-08-01T10:00:00Z", "2026-08-02T12:00:00Z"),
           );
         });
-        const service = yield* UsageService.make.pipe(
-          Effect.provide(layerService({ prefix: "usage-service-max-stale", home, settings })),
+        const service = yield* makeService(
+          layerService({ prefix: "usage-service-max-stale", home, settings }),
         );
 
         const wide = yield* service.readSummary(WINDOW);
@@ -3159,13 +3226,15 @@ describe("UsageService", () => {
         const service = yield* UsageService.make;
         return { service, stateDir: config.stateDir };
       }).pipe(
-        Effect.provide(
-          layerService({
-            prefix,
-            home,
-            settings,
-            ratesResponse: () => Effect.succeed(Response.json(documents[fetchCount++])),
-          }),
+        Effect.provideContext(
+          yield* Layer.build(
+            layerService({
+              prefix,
+              home,
+              settings,
+              ratesResponse: () => Effect.succeed(Response.json(documents[fetchCount++])),
+            }),
+          ),
         ),
       );
       const read = Effect.gen(function* () {
@@ -3245,7 +3314,7 @@ describe("UsageService", () => {
           },
         });
 
-        const first = yield* UsageService.make.pipe(Effect.provide(serviceLayer));
+        const first = yield* makeService(serviceLayer);
         const initial = yield* first.readSummary(WINDOW);
         assert.strictEqual(initial.pricing.status, "fresh");
         assert.closeTo(initial.buckets[0]?.costUsd ?? -1, 0.00035, 1e-12);
@@ -3308,14 +3377,12 @@ describe("UsageService", () => {
             "model-b": { inputCostPerMillionTokens: 1, outputCostPerMillionTokens: 2 },
           },
         };
-        const service = yield* UsageService.make.pipe(
-          Effect.provide(
-            layerService({
-              prefix: "usage-service-rollup-equivalence",
-              home,
-              settings: configuredSettings,
-            }),
-          ),
+        const service = yield* makeService(
+          layerService({
+            prefix: "usage-service-rollup-equivalence",
+            home,
+            settings: configuredSettings,
+          }),
         );
 
         const full = yield* service.readSummary(WINDOW);
@@ -3514,14 +3581,12 @@ describe("UsageService", () => {
             },
           },
         };
-        const service = yield* UsageService.make.pipe(
-          Effect.provide(
-            layerService({
-              prefix: "usage-service-max-stale-shared-dir",
-              home,
-              settings: sharedSettings,
-            }),
-          ),
+        const service = yield* makeService(
+          layerService({
+            prefix: "usage-service-max-stale-shared-dir",
+            home,
+            settings: sharedSettings,
+          }),
         );
 
         const initial = yield* service.readSummary(WINDOW);

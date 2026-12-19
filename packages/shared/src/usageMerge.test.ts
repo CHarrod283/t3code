@@ -10,7 +10,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
-import { mergeUsage, type EnvironmentUsage } from "./usageMerge.ts";
+import { mergeUsage, usageProviderOptions, type EnvironmentUsage } from "./usageMerge.ts";
 
 const decodeSummary = Schema.decodeUnknownSync(UsageSummary);
 
@@ -279,13 +279,14 @@ describe("mergeUsage", () => {
     ]);
   });
 
-  it("keeps known usage when newer providers and bucket variants cannot be decoded", () => {
+  it("keeps new providers in totals and filters but skips invalid IDs and unknown pricing", () => {
     const known = summary([bucket()], [{ provider: "claude", hostId: "mac", homePath: "/a" }]);
     const decoded = decodeSummary({
       ...known,
       buckets: [
         ...known.buckets,
         { ...bucket(), provider: "future-provider", costUsd: 100 },
+        { ...bucket(), provider: "not a slug", costUsd: 300 },
         { ...bucket(), costSource: "future-pricing", costUsd: 200 },
       ],
       sources: [
@@ -299,10 +300,15 @@ describe("mergeUsage", () => {
         },
       ],
     });
-    expect(decoded).toEqual(known);
+    expect(decoded.sources).toHaveLength(2);
+    expect(usageProviderOptions([{ summary: decoded }], new Set(["hidden"]))).toEqual([
+      "claude",
+      "future-provider",
+      "hidden",
+    ]);
     const merged = mergeUsage([environment("env-a", decoded)], USAGE_CONTRACT_VERSION);
-    expect(merged.costUsd).toBe(10);
-    expect(merged.totalTokens).toBe(1160);
+    expect(merged.costUsd).toBe(110);
+    expect(merged.totalTokens).toBe(2320);
     expect(merged.contractMismatches).toEqual([]);
   });
 

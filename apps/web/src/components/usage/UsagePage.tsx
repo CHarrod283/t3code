@@ -26,6 +26,10 @@ import {
 import {
   isCompatibleUsageContractVersion,
   isModelCostUnknown,
+  orderedUsageProviders,
+  usageProviderOptions,
+  usageProviderKind,
+  usageProviderLabel as providerLabel,
   type DailyTotals,
   type HourlyTotals,
   type MergedUsage,
@@ -105,12 +109,7 @@ import {
   resolveUsageShortcut,
   type UsageMetric,
 } from "./usageShortcuts";
-import {
-  PROVIDER_ORDER,
-  PROVIDER_PRESENTATION,
-  providersWithUsage,
-  rankProvidersByMetric,
-} from "./usageProviders";
+import { providerPresentation, providersWithUsage, rankProvidersByMetric } from "./usageProviders";
 import {
   readUsagePagePreferences,
   saveUsagePagePreferences,
@@ -124,8 +123,6 @@ function isUsageMetric(value: string | null | undefined): value is UsageMetric {
 function isUsageWindowDays(value: number): value is UsagePagePreferences["windowDays"] {
   return WINDOW_OPTIONS.some((option) => option.days === value);
 }
-
-const providerLabel = (provider: UsageProviderKind) => PROVIDER_PRESENTATION[provider].label;
 
 function usageLoading(
   showingKept: boolean,
@@ -417,6 +414,17 @@ export function UsagePage() {
         <WorkspaceBreadcrumbSeparator />
         <WorkspaceBreadcrumbItem current className="min-w-10">
           <UsageProviderFilter
+            providers={orderedUsageProviders([
+              ...usageProviderOptions(selectedEnvironments, hiddenProviders),
+              ...merged.providers.map(({ provider }) => provider),
+              ...[...presentationsWithProviders].flatMap(([id, presentation]) =>
+                selectedEnvironmentIds === null || selectedEnvironmentIds.has(id)
+                  ? (presentation.serverConfig?.providers ?? [])
+                      .filter((provider) => provider.usageLimits)
+                      .map(({ driver }) => usageProviderKind(driver))
+                  : [],
+              ),
+            ])}
             hiddenProviders={hiddenProviders}
             onChange={(next) => updatePreferences({ hiddenProviders: next })}
           />
@@ -659,17 +667,10 @@ function UsageOverview({
   // scope.
   const loadingPartial = loading.partial === true;
   const unpricedShare = formatPercent(merged.costQuality.unpricedShare, undefined, locale);
-  const loadingProviders = new Set(
-    PROVIDER_ORDER.filter((provider) => loading.everyProvider || loading.providers.has(provider)),
-  );
   const providersWithData = new Set(providersWithUsage(merged.providers));
-  // Only loading.providers excludes hidden providers without data. Filter a fresh array so the compiler can
-  // cache independently.
-  const activeProviders = [...PROVIDER_ORDER].filter(
-    (provider) => providersWithData.has(provider) || loading.providers.has(provider),
-  );
-  const chartLoadingProviders = new Set(
-    activeProviders.filter((provider) => loadingProviders.has(provider)),
+  const activeProviders = orderedUsageProviders([...providersWithData, ...loading.providers]);
+  const loadingProviders = new Set(
+    activeProviders.filter((provider) => loading.everyProvider || loading.providers.has(provider)),
   );
   const sourceMessages = usageSourceMessages(
     selectedEnvironments.flatMap(
@@ -773,12 +774,12 @@ function UsageOverview({
                       aria-hidden
                       className="size-2 shrink-0 rounded-full"
                       style={{
-                        backgroundColor: PROVIDER_PRESENTATION[provider].color,
+                        backgroundColor: providerPresentation(provider).color,
                       }}
                     />
                     <ProviderMark provider={provider} className="size-4" />
                     <span className="flex min-w-0 items-baseline gap-1.5">
-                      <span className="truncate">{PROVIDER_PRESENTATION[provider].label}</span>
+                      <span className="truncate">{providerLabel(provider)}</span>
                       <span
                         className={cn(
                           "shrink-0 whitespace-nowrap text-2xs text-muted-foreground tabular-nums",
@@ -837,7 +838,7 @@ function UsageOverview({
           </h2>
           <UsageProviderChart
             providers={activeProviders}
-            loadingProviders={chartLoadingProviders}
+            loadingProviders={loadingProviders}
             days={days}
             daily={merged.daily}
             hours={hours}
@@ -998,7 +999,7 @@ function UsageOverview({
                               className="h-full rounded-full"
                               style={{
                                 width: `max(0.5rem, ${(value / breakdownPeak) * 100}%)`,
-                                backgroundColor: PROVIDER_PRESENTATION[model.provider].color,
+                                backgroundColor: providerPresentation(model.provider).color,
                               }}
                             />
                           </div>
@@ -1041,7 +1042,7 @@ function UsageOverview({
                   <th className="py-2 pl-2 font-normal">{shownHourly ? gt`Hour` : gt`Day`}</th>
                   {activeProviders.map((provider) => (
                     <th key={provider} className="py-2 pl-4 text-right font-normal">
-                      {PROVIDER_PRESENTATION[provider].label}
+                      {providerLabel(provider)}
                     </th>
                   ))}
                   <th className="py-2 pl-4 text-right font-normal">
@@ -1125,7 +1126,7 @@ function ProviderMark({
   readonly provider: UsageProviderKind;
   readonly className: string;
 }) {
-  const presentation = PROVIDER_PRESENTATION[provider];
+  const presentation = providerPresentation(provider);
   return (
     <ProviderInstanceIcon
       driverKind={presentation.driverKind}
@@ -1387,21 +1388,23 @@ function UsageEnvironmentFilter({
 }
 
 function UsageProviderFilter({
+  providers,
   hiddenProviders,
   onChange,
 }: {
+  readonly providers: readonly UsageProviderKind[];
   readonly hiddenProviders: ReadonlySet<UsageProviderKind>;
   readonly onChange: (hiddenProviders: readonly UsageProviderKind[]) => void;
 }) {
   const gt = useGT();
-  const visible = PROVIDER_ORDER.filter((provider) => !hiddenProviders.has(provider));
+  const visible = providers.filter((provider) => !hiddenProviders.has(provider));
   const label =
-    visible.length === PROVIDER_ORDER.length
+    visible.length === providers.length
       ? gt`All providers`
       : visible.length === 0
         ? gt`No providers`
         : visible.length === 1
-          ? PROVIDER_PRESENTATION[visible[0]!].label
+          ? providerLabel(visible[0]!)
           : gt`${plural(
               { count: visible.length },
               {
@@ -1423,19 +1426,19 @@ function UsageProviderFilter({
         <MenuCheckboxItem
           checked={hiddenProviders.size === 0}
           closeOnClick={false}
-          onCheckedChange={(checked) => onChange(checked ? [] : PROVIDER_ORDER)}
+          onCheckedChange={(checked) => onChange(checked ? [] : providers)}
         >
           <T>All providers</T>
         </MenuCheckboxItem>
         <MenuSeparator />
-        {PROVIDER_ORDER.map((provider) => (
+        {providers.map((provider) => (
           <MenuCheckboxItem
             key={provider}
             checked={!hiddenProviders.has(provider)}
             closeOnClick={false}
             onCheckedChange={(checked) =>
               onChange(
-                PROVIDER_ORDER.filter((entry) =>
+                providers.filter((entry) =>
                   entry === provider ? !checked : hiddenProviders.has(entry),
                 ),
               )
@@ -1443,7 +1446,7 @@ function UsageProviderFilter({
           >
             <span className="flex min-w-0 items-center gap-2">
               <ProviderMark provider={provider} className="size-3.5" />
-              <span className="truncate">{PROVIDER_PRESENTATION[provider].label}</span>
+              <span className="truncate">{providerLabel(provider)}</span>
             </span>
           </MenuCheckboxItem>
         ))}
@@ -1462,7 +1465,7 @@ function UsageSkeleton() {
             <Skeleton className="h-10 w-36" />
             <Skeleton className="h-4 w-32" />
           </div>
-          {PROVIDER_ORDER.map((provider) => (
+          {[0, 1, 2].map((provider) => (
             <div key={provider} className="flex flex-col gap-1">
               <div className="flex min-h-5 items-center justify-between gap-4">
                 <span className="flex items-center gap-2">
